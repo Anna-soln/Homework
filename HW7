@@ -1,0 +1,109 @@
+#!/bin/nf-pipeline nextflow
+
+// Задаём параметры
+params.samplesheet = 'samplesheet.csv'
+params.fasta       = 'reference.fa'
+params.outdir      = 'results'
+params.min_mapq    = 20
+
+// Описываем процессы
+// Процесс FASTQC отфильтрованные данные FASTA-файлов
+// Для ускоения процесса  используем в процессе FASTQC 2 ядра компьтера
+process FASTQC {
+    cpus 2
+    publishDir "${params.outdir}/fastqc", mode: 'copy'
+    tag "$sample"
+
+    input:
+    tuple val(sample), path(read1), path(read2)
+
+    output:
+    path "*.html", emit: htmls
+    path "*.zip",  emit: zips
+
+    script:
+    """
+    fastqc -t ${task.cpus} $read1 $read2
+    """
+}
+// Процесс MALTIQC отчёт об обработке полученных FASTQC
+process MULTIQC {
+    publishDir "${params.outdir}/multiqc", mode: 'copy'
+    input:
+    path fastqc_reports
+    output:
+    path "multiqc_report.html"
+    script:
+    """
+    multiqc .
+    """
+}
+// Процесс индексирования генома для точного описания положения аминокислот в геноме
+process BWA_INDEX {
+    cpus 2
+    publishDir "${params.outdir}/index", mode: 'copy'
+    input:
+    path fasta
+    output:
+    path "*.{0123,amb,ann,pac,bwt.2bit.64}"
+    script:
+    """
+    bwa-mem2 index $fasta
+    """
+}
+
+// Для данного процесса в виду его тяжести берём 8 ядер копьютера
+process ALIGN {
+    cpus 8
+    publishDir "${params.outdir}/bam_raw", mode: 'copy'
+    tag "$sample"
+
+    input:
+    tuple val(sample), path(read1), path(read2)
+    path fasta
+    path index_files
+
+    output:
+    tuple val(sample), path("${sample}.sorted.bam")
+
+    script:
+    """
+    bwa-mem2 mem -t ${task.cpus} $fasta $read1 $read2 | samtools sort -@ 4 -o ${sample}.sorted.bam
+    """
+}
+// Отфильтровываем полученный в этом же процессе BAM-файл
+process FILTER_BAM {
+    cpus 2
+    publishDir "${params.outdir}/bam_filtered", mode: 'copy'
+    tag "$sample"
+
+    input:
+    tuple val(sample), path(bam)
+
+    output:
+    tuple val(sample), path("${sample}.filtered.bam"), path("${sample}.filtered.bam.bai")
+    script:
+    """
+    samtools view -b -q ${params.min_mapq} $bam > ${sample}.filtered.bam
+    samtools index -@ ${task.cpus} ${sample}.filtered.bam
+    """
+}
+
+// Пропишем теперь рабочий процесс
+// Соберём все полученные файлы FASTQC в один финальный отчёт MALTIQC
+workflow {
+    samples_ch = channel.fromPath(params.samplesheet)
+        .splitCsv(header: true)
+        .map { row -> tuple(row.sample, file(row.fastq_1), file(row.fastq_2)) }
+
+    fasta_ch = channel.fromPath(params.fasta)
+    FASTQC(samples_ch)
+
+    MULTIQC(FASTQC.out.htmls.mix(FASTQC.out.zips).collect())
+
+    index_ch = BWA_INDEX(fasta_ch)
+
+    bam_ch = ALIGN(samples_ch, fasta_ch, index_ch)
+
+    FILTER_BAM(bam_ch)
+}
