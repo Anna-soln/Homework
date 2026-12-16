@@ -1,3 +1,4 @@
+#!/bin/bash
 #Task3
 echo "Введите три значения или слова: "
 read -r -a parametrs_enter
