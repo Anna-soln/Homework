@@ -1,5 +1,5 @@
 #!/bin/nf-pipeline nextflow
-
+nextflow.enabel.dsl=2
 // Задаём параметры
 params.samplesheet = 'samplesheet.csv'
 params.fasta       = 'reference.fa'
