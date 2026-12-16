@@ -1,3 +1,4 @@
+#!/bin/bash
 #Task2
 echo "Путь до файла: "
 read file_path
